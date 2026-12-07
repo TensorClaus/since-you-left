@@ -1,12 +1,13 @@
 -- Records who built/removed what; on join, shows each player the areas others changed while they were away.
 -- Game ticks only, never real time: every peer runs this and must stay deterministic.
 
-local CELL_SIZE = 4                 -- changes in touching 4x4 cells (gaps under ~4 tiles) form one area
+local CELL_SIZE = 4                 -- changes in touching 4x4 cells (diagonals too) form one area: gaps of 4-8 tiles
 local OUTLINE_PADDING = 1
 local MAX_AREAS_SHOWN = 100         -- biggest areas (by tiles covered) win when there are more
-local MAX_OUTLINES = 5000           -- ponytail: per-entity outlines per join; past this, areas get the map box only
+local MAX_OUTLINES = 5000           -- per-entity outlines drawn per join; past this, areas get only the map box
 local BREAKDOWN_KINDS = 6           -- entity types listed per row before "and N more"
-local MAX_RECORDS = 100000          -- ponytail: drops oldest past this; merge into coarse areas if it ever matters
+local MAX_RECORDS = 100000          -- stored changes; the oldest tenth is dropped when this is reached
+local STALE_PLAYER_TICKS = 7 * 24 * 60 * 60 * 60  -- players gone longer (game time) stop holding back cleanup
 local DISMISS_AFTER_TICKS = 2 * 60 * 60 * 60  -- 2h of the player's online time
 local CHECK_INTERVAL = 60
 local VISIT_MARGIN = 4
@@ -23,7 +24,10 @@ local function init_storage()
   for key, ghost in pairs(storage.ghost_owner) do
     if type(ghost) ~= "table" then storage.ghost_owner[key] = nil end  -- 0.1.0/0.1.1 stored a bare player index
   end
-  storage.decon_owner = storage.decon_owner or {}
+  storage.decon_owner = storage.decon_owner or {}   -- key -> mark snapshot; stale entries are dropped on join
+  for key, mark in pairs(storage.decon_owner) do
+    if type(mark) ~= "table" then storage.decon_owner[key] = nil end  -- up to 1.2.0 stored a bare player index
+  end
   storage.next_area_id = storage.next_area_id or 1
   storage.group_cursor = storage.group_cursor or {}
 end
@@ -59,11 +63,14 @@ local function record(entity, player_index, removed)
 end
 
 -- Records older than every offline player's last visit are no longer needed by anyone.
+-- Someone who joined once and never came back would keep every record forever, so long absences don't count.
 local function prune_records()
   local cutoff = game.tick
   for index, tick in pairs(storage.last_seen) do
     local player = game.get_player(index)
-    if player and not player.connected and tick < cutoff then cutoff = tick end
+    if player and not player.connected and tick < cutoff and game.tick - tick < STALE_PLAYER_TICKS then
+      cutoff = tick
+    end
   end
   local changes = storage.changes
   local first_needed = #changes + 1
@@ -276,10 +283,13 @@ end
 local function clear_all(player)
   local pending = storage.pending[player.index] or {}
   for i = #pending, 1, -1 do dismiss(player.index, pending[i].id) end
+  storage.group_cursor[player.index] = nil
   close_gui(player)
 end
 
 local function open_gui(player)
+  local old = player.gui.screen[GUI_NAME]
+  local location = old and old.location
   close_gui(player)
   local pending = storage.pending[player.index] or {}
   if #pending == 0 then
@@ -288,7 +298,7 @@ local function open_gui(player)
   end
   local frame = player.gui.screen.add{type = "frame", name = GUI_NAME, direction = "vertical",
                                       caption = "Since you left: " .. #pending .. " area(s)"}
-  frame.auto_center = true
+  if location then frame.location = location else frame.auto_center = true end
   local list = frame.add{type = "scroll-pane", direction = "vertical"}
   list.style.maximal_height = 400
   local groups = {}
@@ -320,11 +330,11 @@ local function open_gui(player)
         local caption = describe(group_total(pending, area.group)) .. "  ·  " .. spots .. " spots"
         add_row(caption, "", visible, {since_you_left_group = area.group},
                 {since_you_left_group = area.group, since_you_left_caption = caption},
-                "Click again to jump to the next spot. Each spot clears once you've visited it.")
+                "Click again to jump to the next spot. Each spot clears once you've walked there and moved on.")
       end
     else
       add_row(describe(area), area.group and "" or area.breakdown, not area.hidden, {since_you_left_area = area.id},
-              {since_you_left_area = area.id}, "Click to view. Clears once you've been there and moved on.")
+              {since_you_left_area = area.id}, "Click to view. Clears once you've walked there and moved on.")
     end
   end
   local buttons = frame.add{type = "flow", direction = "horizontal"}
@@ -349,6 +359,44 @@ local function unbuilt_ghosts()
   return planned
 end
 
+-- Marks whose entity is gone (destroyed by biters or a script) would otherwise stay forever.
+local function prune_decon_marks()
+  for key, mark in pairs(storage.decon_owner) do
+    local surface = game.surfaces[mark.s]
+    local entity = surface and surface.find_entity(mark.n, {mark.x, mark.y})
+    if not (entity and entity.to_be_deconstructed()) then storage.decon_owner[key] = nil end
+  end
+end
+
+-- After areas clear, the open list would show stale rows; rebuild it in place, or close it once empty.
+local function refresh_gui(player)
+  if not player.gui.screen[GUI_NAME] then return end
+  if #(storage.pending[player.index] or {}) > 0 then open_gui(player) else close_gui(player) end
+end
+
+-- A deleted surface (a destroyed space platform, say) would crash drawing and jumping, so forget everything on it.
+local function forget_missing_surfaces()
+  local function gone(surface_index) return not game.surfaces[surface_index] end
+  local kept = {}
+  for _, c in ipairs(storage.changes) do
+    if not gone(c.s) then kept[#kept + 1] = c end
+  end
+  storage.changes = kept
+  for _, owners in pairs({storage.ghost_owner, storage.decon_owner}) do
+    for key, entry in pairs(owners) do
+      if gone(entry.s) then owners[key] = nil end
+    end
+  end
+  for index, pending in pairs(storage.pending) do
+    local before = #pending
+    for i = #pending, 1, -1 do
+      if gone(pending[i].surface_index) then dismiss(index, pending[i].id) end
+    end
+    local player = game.get_player(index)
+    if player and #pending ~= before then refresh_gui(player) end
+  end
+end
+
 local function on_player_joined(event)
   local index = event.player_index
   local since = storage.last_seen[index]
@@ -357,7 +405,7 @@ local function on_player_joined(event)
     storage.pending[index] = pending
     local candidates = unbuilt_ghosts()
     for _, change in ipairs(storage.changes) do candidates[#candidates + 1] = change end
-    -- ponytail: a planned area stays as shown until visited, even if robots finish it meanwhile
+    -- A planned area keeps its blue label until visited, even if robots finish it meanwhile (see README).
     local outline_budget = MAX_OUTLINES
     for _, area in ipairs(cluster_changes(candidates, since, index)) do
       area.id = storage.next_area_id
@@ -369,6 +417,7 @@ local function on_player_joined(event)
   end
   storage.last_seen[index] = game.tick
   prune_records()
+  prune_decon_marks()
   local player = game.get_player(index)
   if storage.pending[index] and #storage.pending[index] > 0 then open_gui(player) end
 end
@@ -378,12 +427,15 @@ local function on_player_left(event)
   prune_records()
 end
 
--- An area clears when the player has been inside it and then moved away, or after the online-time cap.
+-- An area clears when the player has physically been inside it and then moved away, or after the online-time cap.
+-- Physical position, not player.position: that follows the camera in remote view, so jumping from the list or
+-- panning the map would count as a visit.
 local function check_visits()
   for index, pending in pairs(storage.pending) do
     local player = game.get_player(index)
     if player and player.connected and #pending > 0 then
-      local pos, surface_index = player.position, player.surface_index
+      local pos, surface_index = player.physical_position, player.physical_surface_index
+      local before = #pending
       for i = #pending, 1, -1 do
         local area = pending[i]
         area.online_ticks = area.online_ticks + CHECK_INTERVAL
@@ -395,6 +447,7 @@ local function check_visits()
           dismiss(index, area.id)
         end
       end
+      if #pending ~= before then refresh_gui(player) end
     end
   end
 end
@@ -404,7 +457,11 @@ script.on_init(function()
   -- Players offline when the mod is added see changes from now on.
   for _, player in pairs(game.players) do storage.last_seen[player.index] = game.tick end
 end)
-script.on_configuration_changed(init_storage)
+script.on_configuration_changed(function()
+  init_storage()
+  forget_missing_surfaces()  -- saves from before 1.2.1 may hold records for surfaces deleted since
+end)
+script.on_event(defines.events.on_surface_deleted, forget_missing_surfaces)
 
 local function on_placed(entity, player_index)
   if entity.type == "entity-ghost" then
@@ -435,6 +492,7 @@ local function on_automated_build(event)
 end
 script.on_event(defines.events.on_robot_built_entity, on_automated_build)
 script.on_event(defines.events.on_space_platform_built_entity, on_automated_build)
+script.on_event(defines.events.script_raised_revive, on_automated_build)  -- mods that build ghosts instantly
 
 script.on_event(defines.events.on_player_mined_entity, function(event)
   local entity = event.entity
@@ -447,7 +505,10 @@ script.on_event(defines.events.on_player_mined_entity, function(event)
 end)
 
 script.on_event(defines.events.on_marked_for_deconstruction, function(event)
-  if event.player_index then storage.decon_owner[position_key(event.entity)] = event.player_index end
+  if event.player_index then
+    local entity = event.entity
+    storage.decon_owner[position_key(entity)] = snapshot(entity, event.player_index, entity.name)
+  end
 end)
 
 script.on_event(defines.events.on_cancelled_deconstruction, function(event)
@@ -458,9 +519,9 @@ local function on_automated_mine(event)
   local entity = event.entity
   if is_ghost(entity) then return end
   local key = position_key(entity)
-  local owner = storage.decon_owner[key]
+  local mark = storage.decon_owner[key]
   storage.decon_owner[key] = nil
-  record(entity, owner, true)
+  record(entity, mark and mark.n == entity.name and mark.p or nil, true)
 end
 script.on_event(defines.events.on_robot_mined_entity, on_automated_mine)
 script.on_event(defines.events.on_space_platform_mined_entity, on_automated_mine)
@@ -471,6 +532,7 @@ script.on_event(defines.events.on_player_left_game, on_player_left)
 script.on_event(defines.events.on_player_removed, function(event)
   storage.last_seen[event.player_index] = nil
   storage.pending[event.player_index] = nil
+  storage.group_cursor[event.player_index] = nil
 end)
 
 script.on_event(defines.events.on_gui_click, function(event)
@@ -495,8 +557,14 @@ script.on_event(defines.events.on_gui_click, function(event)
     if #members == 0 then return end
     storage.group_cursor[player.index] = storage.group_cursor[player.index] or {}
     local cursor = storage.group_cursor[player.index]
-    local next_spot = (cursor[tags.since_you_left_group] or 0) % #members + 1
-    cursor[tags.since_you_left_group] = next_spot
+    -- Remember the spot by area id, not list position: spots drop out of the list as they clear.
+    -- Members are in ascending id order, so the next spot is the first with a higher id, else wrap.
+    local last_id = cursor[tags.since_you_left_group] or 0
+    local next_spot = 1
+    for i, member in ipairs(members) do
+      if member.id > last_id then next_spot = i break end
+    end
+    cursor[tags.since_you_left_group] = members[next_spot].id
     jump_to(player, members[next_spot])
     event.element.caption = tags.since_you_left_caption .. "  (" .. next_spot .. "/" .. #members .. ")"
   end
@@ -515,11 +583,14 @@ end)
 
 script.on_nth_tick(CHECK_INTERVAL, check_visits)
 
+-- player_index is nil when run from the server console or RCON.
 commands.add_command("since", "Reopen the 'Since you left' list.", function(command)
+  if not command.player_index then return end
   open_gui(game.get_player(command.player_index))
 end)
 
 commands.add_command("since-debug", "Show what Since You Left has recorded.", function(command)
+  if not command.player_index then return end
   local player = game.get_player(command.player_index)
   local ghosts = 0
   for _ in pairs(storage.ghost_owner) do ghosts = ghosts + 1 end
