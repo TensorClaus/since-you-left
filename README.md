@@ -49,7 +49,7 @@ The portal zip must contain a single folder named `tensorclaus_since_you_left_<v
 
 ## License
 
-MIT.
+MIT, see [LICENSE](LICENSE).
 
 ## Disclosure
 
