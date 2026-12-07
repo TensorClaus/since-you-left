@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.2
+Date: 07. 12. 2026
+  Changes:
+    - Looking at an area clears it again: in person, in remote view or on the map. 1.2.1 required your character to walk there
+---------------------------------------------------------------------------------------------------
 Version: 1.2.1
 Date: 07. 12. 2026
   Bugfixes:

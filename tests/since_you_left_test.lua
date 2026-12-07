@@ -22,7 +22,6 @@ end
 
 local function new_player(index, name)
   return {index = index, name = name, connected = true, position = {x = 0, y = 0}, surface_index = 1,
-          physical_position = {x = 0, y = 0}, physical_surface_index = 1,
           gui = {screen = new_gui_element()}, printed = {},
           print = function(msg) end, set_controller = function(spec) end}
 end
@@ -30,7 +29,7 @@ end
 local players = {new_player(1, "you"), new_player(2, "friend")}
 local you, friend = players[1], players[2]
 you.print = function(msg) you.printed[#you.printed + 1] = msg end
--- Like the real API, a remote-view jump moves position (the camera) but not physical_position.
+-- Like the real API, a remote-view jump moves position (the camera).
 you.set_controller = function(spec) you.remote_at = spec.position; you.position = {x = spec.position[1], y = spec.position[2]} end
 
 storage = {}
@@ -247,26 +246,19 @@ assert(all_visible, "ticked again: shown")
 fire("on_gui_click", {player_index = 1, element = turret_toggle})  -- a checkbox click must not jump
 assert(you.remote_at[1] == 1002.5)
 
--- Looking at an area in remote view or panning the map is not a visit: nothing clears.
+-- Looking at the belt area (in remote view, on the map or in person) and away again clears it; the list updates.
 you.position = {x = 4, y = 2}
 nth_tick_handler()
+assert(#storage.pending[1] == 12)
 you.position = {x = 300, y = 300}
 nth_tick_handler()
-assert(#storage.pending[1] == 12, "camera movement doesn't dismiss")
-
--- Walking into the belt area and away again clears it, and the open list updates.
-you.physical_position = {x = 4, y = 2}
-nth_tick_handler()
-assert(#storage.pending[1] == 12)
-you.physical_position = {x = 300, y = 300}
-nth_tick_handler()
-assert(#storage.pending[1] == 11, "visited area dismissed")
+assert(#storage.pending[1] == 11, "looked-at area dismissed")
 for _, r in ipairs(belt_area.renders) do assert(not r.valid, "its renders destroyed") end
 assert(not frame.valid, "old list replaced")
 frame = you.gui.screen.since_you_left_frame
 assert(frame and frame.caption == "Since you left: 11 area(s)", "list rebuilt with the new count")
 
--- A spot that clears while clicking through a group doesn't make the next click skip one.
+-- Jumping through a group clears each spot behind you, and the next click doesn't skip one.
 local function find_turret_button()
   for _, child in ipairs(frame.children[1].children) do
     if child.type == "flow" and child.children[2].caption:find("spots", 1, true) then return child.children[2] end
@@ -275,16 +267,15 @@ end
 turret_button = find_turret_button()
 fire("on_gui_click", {player_index = 1, element = turret_button})
 local cleared_x = you.remote_at[1]
-you.physical_position = {x = cleared_x, y = -2000}
+assert(cleared_x == visited_x[2], "carries on after the spot viewed last")
 nth_tick_handler()
-you.physical_position = {x = 300, y = 300}
+fire("on_gui_click", {player_index = 1, element = turret_button})
+local order_after = {you.remote_at[1]}
 nth_tick_handler()
-assert(#storage.pending[1] == 10, "walked-through turret dismissed")
+assert(#storage.pending[1] == 10, "the spot jumped away from is dismissed")
 frame = you.gui.screen.since_you_left_frame
 turret_button = find_turret_button()
-assert(cleared_x == visited_x[2], "second spot in order was the one cleared")
-local order_after = {}
-for _ = 1, 3 do
+for _ = 1, 2 do
   fire("on_gui_click", {player_index = 1, element = turret_button})
   order_after[#order_after + 1] = you.remote_at[1]
 end

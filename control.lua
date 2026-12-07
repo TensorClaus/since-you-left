@@ -330,11 +330,11 @@ local function open_gui(player)
         local caption = describe(group_total(pending, area.group)) .. "  ·  " .. spots .. " spots"
         add_row(caption, "", visible, {since_you_left_group = area.group},
                 {since_you_left_group = area.group, since_you_left_caption = caption},
-                "Click again to jump to the next spot. Each spot clears once you've walked there and moved on.")
+                "Click again to jump to the next spot. Each spot clears once you've looked at it and moved on.")
       end
     else
       add_row(describe(area), area.group and "" or area.breakdown, not area.hidden, {since_you_left_area = area.id},
-              {since_you_left_area = area.id}, "Click to view. Clears once you've walked there and moved on.")
+              {since_you_left_area = area.id}, "Click to view. Clears once you've looked at it and moved on.")
     end
   end
   local buttons = frame.add{type = "flow", direction = "horizontal"}
@@ -427,14 +427,13 @@ local function on_player_left(event)
   prune_records()
 end
 
--- An area clears when the player has physically been inside it and then moved away, or after the online-time cap.
--- Physical position, not player.position: that follows the camera in remote view, so jumping from the list or
--- panning the map would count as a visit.
+-- An area clears when the player has looked at it and then looked away, or after the online-time cap.
+-- player.position follows the camera in remote view and on the map, so looking counts, not only walking there.
 local function check_visits()
   for index, pending in pairs(storage.pending) do
     local player = game.get_player(index)
     if player and player.connected and #pending > 0 then
-      local pos, surface_index = player.physical_position, player.physical_surface_index
+      local pos, surface_index = player.position, player.surface_index
       local before = #pending
       for i = #pending, 1, -1 do
         local area = pending[i]

@@ -11,7 +11,7 @@ Get it on the [Factorio mod portal](https://mods.factorio.com/mod/tensorclaus_si
 - **A list on join.** Every area other players changed since your last visit, biggest first. Each row shows who did it and how much (`friend: +27 / 20 planned / -3`), with a breakdown by type underneath.
 - **Click to look.** Clicking a row moves the camera there in remote view. Your character stays put. The same building placed in many spots (artillery across the map, say) shares one row: each click jumps to the next spot.
 - **Outlines in the world.** Every changed entity gets its own outline: green built, blue planned (blueprint ghosts not built yet), red removed. On the map (M) each area gets a dashed box and label. Only you see them.
-- **You control the highlights.** Tick or untick a row to show or hide it. **Clear all** removes everything; **Hide list** closes the list and keeps the highlights. An area also clears once your character has walked through it, or after 2 hours of your online time. Looking at it from the list or the map doesn't clear it.
+- **You control the highlights.** Tick or untick a row to show or hide it. **Clear all** removes everything; **Hide list** closes the list and keeps the highlights. An area also clears once you've looked at it and moved on, in person, in remote view or on the map, or after 2 hours of your online time.
 - **Right names on robot work.** Robot builds are credited to whoever placed the ghost, robot deconstruction to whoever marked it.
 
 ![Each changed entity outlined: new assemblers, belts and inserters in green, removed belts in red](docs/outlines.jpg)
@@ -39,7 +39,7 @@ No gameplay changes: no entities, recipes or settings. Safe to add to an existin
 
 ## Known limits
 
-- An area keeps the label it had when you joined: if robots finish a blue planned area while you're online, it stays blue until you walk through it.
+- An area keeps the label it had when you joined: if robots finish a blue planned area while you're online, it stays blue until you look at it.
 - Tiles (landfill, concrete, platform foundation) aren't tracked.
 - Things destroyed by biters or damage aren't listed, on purpose: only what players build or remove. Entities a mod destroys by script aren't listed either.
 - A long belt or rail line links every change it touches, so a big connected build can come out as one row. The breakdown under it still lists every type.
