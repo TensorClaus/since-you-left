@@ -1,0 +1,11 @@
+{
+    "name": "tensorclaus_since_you_left",
+    "version": "1.2.0",
+    "title": "Since You Left",
+    "author": "TensorClaus",
+    "factorio_version": "2.1",
+    "dependencies": [
+        "base >= 2.1.0"
+    ],
+    "description": "Multiplayer catch-up: when you join, see what other players built, planned or removed while you were offline. A clickable list, map pins and in-world outlines that only you can see.\n\nBuilt with AI assistance (Anthropic's Claude), tested in-game by hand."
+}

@@ -1,0 +1,31 @@
+---------------------------------------------------------------------------------------------------
+Version: 1.2.0
+Date: 07. 12. 2026
+  Features:
+    - Every changed entity gets its own outline in the world (green built, blue planned, red removed) instead of one big box around the area; the dashed area box stays on the map only
+    - Each list row has a checkbox to show or hide that area's highlights
+    - "Clear all" removes every highlight and empties the list; "Hide list" closes it and keeps the highlights
+    - Each row lists what changed by type, e.g. belts x18, assemblers x4, inserters x4
+  Changes:
+    - Every change shows up, including single belts; the noise limit is gone
+    - Changes only merge into one area when they are within about 4 tiles of each other, so separate jobs get separate rows
+    - Areas are ordered by how much ground they cover
+---------------------------------------------------------------------------------------------------
+Version: 1.1.0
+Date: 03. 12. 2026
+  Features:
+    - Lone buildings now show up: areas are judged by the space they cover, so a single artillery turret, radar or roboport counts while a single belt is still left out
+    - Repeated buildings scattered across the map share one list row, e.g. "friend: +12 · 12 spots"; each click jumps to the next spot. Every spot keeps its own outline and map pin
+  Changes:
+    - Up to 100 areas are shown instead of 30
+---------------------------------------------------------------------------------------------------
+Version: 1.0.0
+Date: 02. 12. 2026
+  Features:
+    - On join, lists the areas other players built, planned or removed while you were offline, biggest first
+    - Clicking an entry moves the camera there in remote view; your character stays put
+    - Outlines in the world and pins on the map, visible only to you: green built, blue planned (ghosts not built yet), red removed
+    - Robot builds and deconstruction are credited to the player who placed the ghost or marked it
+    - Builds placed by other mods or the console are credited to the player they are placed for
+    - Areas clear once you have visited them and moved on, or after 2 hours of your online time
+    - /since reopens the list; /since-debug shows what has been recorded
