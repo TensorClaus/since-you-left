@@ -7,7 +7,8 @@ local function new_gui_element(name)
   local element = {name = name, style = {}, children = {}, valid = true}
   function element.add(spec)
     local child = new_gui_element(spec.name)
-    child.type, child.caption, child.tags, child.state = spec.type, spec.caption, spec.tags or {}, spec.state
+    for k, v in pairs(spec) do if k ~= "style" then child[k] = v end end
+    child.tags = spec.tags or {}
     element.children[#element.children + 1] = child
     if spec.name then element[spec.name] = child end
     function child.destroy()
@@ -22,7 +23,7 @@ end
 
 local function new_player(index, name)
   return {index = index, name = name, connected = true, position = {x = 0, y = 0}, surface_index = 1,
-          gui = {screen = new_gui_element()}, printed = {},
+          gui = {screen = new_gui_element(), top = new_gui_element()}, printed = {},
           print = function(msg) end, set_controller = function(spec) end}
 end
 
@@ -40,7 +41,35 @@ local function find_entity(name, pos)
   return live_marked[name .. ":" .. key] and {to_be_deconstructed = function() return true end} or nil
 end
 game = {tick = 0, players = players, get_player = function(i) return players[i] end,
-        surfaces = {[1] = {find_entity = find_entity}, [2] = {find_entity = find_entity}}}
+        surfaces = {[1] = {name = "nauvis", planet = {name = "nauvis"}, find_entity = find_entity},
+                    [2] = {name = "platform-1", platform = {name = "Platform 1"}, find_entity = find_entity}}}
+helpers = {is_valid_sprite_path = function(path) return path:find("^entity/") ~= nil end}
+package.preload["mod-gui"] = function()
+  return {button_style = "mod_gui_button", get_button_flow = function(player) return player.gui.top end}
+end
+
+-- Turns localised strings into English using the mod's own locale file, so a missing key fails the test.
+local locale = {}
+for line in io.lines("locale/en/locale.cfg") do
+  local section = line:match("^%[(.+)%]$")
+  if section then locale.section = section
+  else
+    local key, value = line:match("^([^=]+)=(.*)$")
+    if key then locale[locale.section .. "." .. key] = value end
+  end
+end
+locale["space-location-name.nauvis"] = "Nauvis"
+local function tr(s)
+  if type(s) ~= "table" then return tostring(s) end
+  local args = {}
+  for i = 2, #s do args[i - 1] = tr(s[i]) end
+  if s[1] == "" then return table.concat(args) end
+  local template = assert(locale[s[1]], "missing locale key " .. tostring(s[1]))
+  template = template:gsub("__plural_for_parameter__(%d)__{1=([^|]*)|rest=([^}]*)}__", function(n, one, rest)
+    return args[tonumber(n)] == "1" and one or rest
+  end)
+  return (template:gsub("__(%d)__", function(n) return args[tonumber(n)] end))
+end
 defines = {events = setmetatable({}, {__index = function(_, k) return k end}), controllers = {remote = "remote"}}
 script = {
   on_init = function(fn) handlers.init = fn end,
@@ -59,6 +88,7 @@ end
 rendering = {draw_line = new_render, draw_text = new_render, draw_rectangle = new_render}
 
 local mod = dofile("control.lua")
+assert(handlers["since-you-left-toggle"], "hotkey handled")
 
 local function entity(name, x, y, type_, half, surface_index)
   half = half or 0.5
@@ -187,40 +217,104 @@ assert(blue_outlines == 8, "planned entities outlined blue")
 assert(chart_lines == 12 * 4, "one dashed map box per area")
 assert(#storage.changes == 0, "records pruned once nobody offline needs them")
 
--- The list: one row per area, repeats grouped, a checkbox per row, a breakdown under mixed areas.
-local frame = you.gui.screen.since_you_left_frame
-assert(frame and frame.valid, "list opened on join")
-local list = frame.children[1]
-local rows, labels = {}, 0
-for _, child in ipairs(list.children) do
-  if child.type == "flow" then rows[#rows + 1] = child elseif child.type == "label" then labels = labels + 1 end
+-- No pop-up on join: a chat line and a button with the number of new areas instead.
+assert(not you.gui.screen.since_you_left_frame, "list does not pop up on join")
+assert(#you.printed == 1 and tr(you.printed[1]):find("^Since you left: friend changed 12 places%."), tr(you.printed[1] or ""))
+local button = you.gui.top.since_you_left_button
+assert(button and button.number == 12, "button shows the new count")
+
+-- Elements by tag, searching the whole window; only live ones.
+local function all(element, out)
+  out = out or {}
+  for _, child in ipairs(element.children) do
+    if child.valid ~= false then out[#out + 1] = child; all(child, out) end
+  end
+  return out
 end
-assert(#rows == 8, "turrets share a row, the two single-belt-type areas share a row: got " .. #rows)
-assert(labels == 1, "breakdown shown under the one mixed area")
-local function row_with(text)
-  for _, row in ipairs(rows) do
-    if row.children[2].caption:find(text, 1, true) then return row end
+local function find_el(root, pred)
+  for _, el in ipairs(all(root)) do if pred(el) then return el end end
+end
+local function rows_of(frame)
+  local list = find_el(frame, function(el) return el.type == "scroll-pane" end)
+  local rows = {}
+  for _, child in ipairs(list.children) do
+    if child.type == "flow" and child.valid ~= false then
+      local text = child.children[3]
+      rows[#rows + 1] = {flow = child, checkbox = child.children[1], icon = child.children[2],
+                         title = tr(text.children[1].caption), sub = tr(text.children[2].caption),
+                         title_label = text.children[1]}
+    end
+  end
+  return rows
+end
+local function row_with(frame, text)
+  for _, row in ipairs(rows_of(frame)) do
+    if row.title:find(text, 1, true) then return row end
   end
 end
-local turret_row = row_with("4 spots")
-assert(turret_row and turret_row.children[1].type == "checkbox" and turret_row.children[1].state == true)
-local turret_button = turret_row.children[2]
+
+-- The hotkey opens and closes it; so does the button.
+fire("since-you-left-toggle", {player_index = 1})
+local frame = you.gui.screen.since_you_left_frame
+assert(frame and frame.valid, "hotkey opens the list")
+fire("since-you-left-toggle", {player_index = 1})
+assert(not you.gui.screen.since_you_left_frame, "hotkey closes it")
+fire("on_gui_click", {player_index = 1, element = button})
+frame = you.gui.screen.since_you_left_frame
+assert(frame and frame.valid, "button opens it")
+
+-- Title bar with drag handle and close button.
+local bar = frame.children[1]
+assert(bar.drag_target == frame, "window can be dragged by its title bar")
+assert(tr(bar.children[1].caption) == "Since you left (12 new)")
+local close = find_el(frame, function(el) return el.tags.since_you_left_close end)
+assert(close and close.sprite == "utility/close")
+
+-- Rows in plain words, with time and distance, icon first; turrets share a row with previous/next.
+local rows = rows_of(frame)
+assert(#rows == 8, "turrets share a row, the two single-belt-type areas share a row: got " .. #rows)
+local belt_row = row_with(frame, "friend built 10, removed 3")
+assert(belt_row, "plain wording")
+assert(belt_row.sub == "just now  ·  right here", belt_row.sub)
+assert(belt_row.icon.sprite == "entity/transport-belt")
+local robot_row = row_with(frame, "friend built 6")
+assert(robot_row.sub:find("1.4 km SE", 1, true), robot_row.sub)
+local turret_row = row_with(frame, "friend built 4")
+assert(turret_row.sub:find("4 places", 1, true) and turret_row.checkbox.state == true, turret_row.sub)
+local next_button = turret_row.flow.children[6]
+local prev_button = turret_row.flow.children[4]
+assert(next_button.tags.since_you_left_step == 1 and prev_button.tags.since_you_left_step == -1)
+assert(turret_row.flow.children[5].caption == "–/4")
+
+-- Filters appear once there is more than one planet or player; here only one of each.
+assert(not find_el(frame, function(el) return el.type == "drop-down" end), "no filters with nothing to filter")
+
+-- Next/previous step through the turret spots and show where you are.
 local visited_x = {}
-for _ = 1, 5 do
-  fire("on_gui_click", {player_index = 1, element = turret_button})
+for _ = 1, 4 do
+  fire("on_gui_click", {player_index = 1, element = next_button})
   visited_x[#visited_x + 1] = you.remote_at[1]
+  frame = you.gui.screen.since_you_left_frame
+  next_button = row_with(frame, "friend built 4").flow.children[6]
 end
 local distinct = {}
 for i = 1, 4 do distinct[visited_x[i]] = true end
 assert(distinct[3000] and distinct[3200] and distinct[3400] and distinct[3600], "four clicks visit all four turrets")
-assert(visited_x[5] == visited_x[1], "fifth click wraps to the first")
-assert(turret_button.caption:find("%(1/4%)"), turret_button.caption)
-local inserter_row = row_with("[entity=inserter] friend: +6")
-fire("on_gui_click", {player_index = 1, element = inserter_row.children[2]})
+fire("on_gui_click", {player_index = 1, element = next_button})
+assert(you.remote_at[1] == visited_x[1], "fifth click wraps to the first")
+frame = you.gui.screen.since_you_left_frame
+prev_button = row_with(frame, "friend built 4").flow.children[4]
+fire("on_gui_click", {player_index = 1, element = prev_button})
+assert(you.remote_at[1] == visited_x[4], "previous wraps back to the last")
+frame = you.gui.screen.since_you_left_frame
+assert(row_with(frame, "friend built 4").flow.children[5].caption == "4/4")
+
+-- Clicking a row's text or icon jumps there; the checkbox doesn't.
+robot_row = row_with(frame, "friend built 6")
+fire("on_gui_click", {player_index = 1, element = robot_row.title_label})
 assert(you.remote_at[1] == 1002.5 and you.remote_at[2] == 1000)
 
 -- Unticking a row hides its highlights; ticking shows them again.
-local turret_toggle = turret_row.children[1]
 local function turret_renders_visible()
   local seen, all_visible, none_visible = 0, true, true
   for _, area in ipairs(pending) do
@@ -234,6 +328,9 @@ local function turret_renders_visible()
   assert(seen > 0)
   return all_visible, none_visible
 end
+for _, area in ipairs(pending) do if area.group == "artillery-turret|built" then area.seen = nil; area.visited = nil; area.hidden = nil
+  for _, r in ipairs(area.renders) do r.visible = true end end end
+local turret_toggle = row_with(frame, "friend built 4").checkbox
 turret_toggle.state = false
 fire("on_gui_checked_state_changed", {player_index = 1, element = turret_toggle})
 local all_visible, none_visible = turret_renders_visible()
@@ -243,58 +340,77 @@ turret_toggle.state = true
 fire("on_gui_checked_state_changed", {player_index = 1, element = turret_toggle})
 all_visible = turret_renders_visible()
 assert(all_visible, "ticked again: shown")
+local at = you.remote_at[1]
 fire("on_gui_click", {player_index = 1, element = turret_toggle})  -- a checkbox click must not jump
-assert(you.remote_at[1] == 1002.5)
+assert(you.remote_at[1] == at)
 
--- Looking at the belt area (in remote view, on the map or in person) and away again clears it; the list updates.
+-- Looking at the belt area and away marks it seen: the row stays, dimmed, at the bottom; highlights hide.
 you.position = {x = 4, y = 2}
 nth_tick_handler()
-assert(#storage.pending[1] == 12)
+assert(not belt_area.seen)
 you.position = {x = 300, y = 300}
 nth_tick_handler()
-assert(#storage.pending[1] == 11, "looked-at area dismissed")
-for _, r in ipairs(belt_area.renders) do assert(not r.valid, "its renders destroyed") end
-assert(not frame.valid, "old list replaced")
+assert(belt_area.seen and #storage.pending[1] == 12, "seen, not removed")
+for _, r in ipairs(belt_area.renders) do assert(r.valid and r.visible == false, "highlights hidden, not destroyed") end
 frame = you.gui.screen.since_you_left_frame
-assert(frame and frame.caption == "Since you left: 11 area(s)", "list rebuilt with the new count")
+rows = rows_of(frame)
+assert(rows[#rows].title:find("friend built 10, removed 3", 1, true), "seen row moved to the bottom")
+assert(rows[#rows].sub:find("seen", 1, true) and rows[#rows].title_label.style.font_color, "seen row dimmed")
+assert(you.gui.top.since_you_left_button.number < 12, "button counts only unseen areas")
 
--- Jumping through a group clears each spot behind you, and the next click doesn't skip one.
-local function find_turret_button()
-  for _, child in ipairs(frame.children[1].children) do
-    if child.type == "flow" and child.children[2].caption:find("spots", 1, true) then return child.children[2] end
-  end
-end
-turret_button = find_turret_button()
-fire("on_gui_click", {player_index = 1, element = turret_button})
-local cleared_x = you.remote_at[1]
-assert(cleared_x == visited_x[2], "carries on after the spot viewed last")
-nth_tick_handler()
-fire("on_gui_click", {player_index = 1, element = turret_button})
-local order_after = {you.remote_at[1]}
-nth_tick_handler()
-assert(#storage.pending[1] == 10, "the spot jumped away from is dismissed")
+-- Mark all seen hides everything but keeps the rows; Clear seen removes them and the button.
+local mark = find_el(frame, function(el) return el.tags.since_you_left_mark_seen end)
+fire("on_gui_click", {player_index = 1, element = mark})
+assert(#storage.pending[1] == 12 and you.gui.top.since_you_left_button.number == nil)
+for _, area in ipairs(storage.pending[1]) do assert(area.seen) end
 frame = you.gui.screen.since_you_left_frame
-turret_button = find_turret_button()
-for _ = 1, 2 do
-  fire("on_gui_click", {player_index = 1, element = turret_button})
-  order_after[#order_after + 1] = you.remote_at[1]
-end
-assert(order_after[1] == visited_x[3] and order_after[2] == visited_x[4] and order_after[3] == visited_x[1],
-  "clicks carry on from the cleared spot without skipping one")
+assert(tr(frame.children[1].children[1].caption) == "Since you left (0 new)")
+local clear = find_el(frame, function(el) return el.tags.since_you_left_clear_seen end)
+fire("on_gui_click", {player_index = 1, element = clear})
+assert(#storage.pending[1] == 0, "Clear seen empties the list")
+for _, r in ipairs(renders) do assert(not r.valid, "Clear seen removes every highlight") end
+assert(not you.gui.screen.since_you_left_frame, "empty list closes")
+assert(not you.gui.top.since_you_left_button, "button goes when there is nothing left")
+fire("since-you-left-toggle", {player_index = 1})
+assert(tr(you.printed[#you.printed]) == "Since you left: nothing new.")
 
--- Clear all removes every highlight and closes the list.
-local clear_button = frame.children[2].children[1]
-assert(clear_button.caption == "Clear all")
-fire("on_gui_click", {player_index = 1, element = clear_button})
-assert(#storage.pending[1] == 0, "Clear all empties the list")
-for _, r in ipairs(renders) do assert(not r.valid, "Clear all removes every highlight") end
-assert(not frame.valid and not you.gui.screen.since_you_left_frame, "Clear all closes the list")
-
--- Online-time cap still clears areas on its own.
+-- Online-time cap marks an area seen on its own.
 storage.pending[1] = {{id = 999, surface_index = 1, left = 0, right = 1, top = 0, bottom = 1, renders = {},
-                       online_ticks = 2 * 60 * 60 * 60}}
+                       online_ticks = 2 * 60 * 60 * 60, built = 1, planned = 0, removed = 0, players = {[2] = true},
+                       newest = 0}}
 nth_tick_handler()
-assert(#storage.pending[1] == 0)
+assert(storage.pending[1][1].seen)
+
+-- Filters: two planets and two players give two drop-downs that narrow the list.
+game.surfaces[2] = {name = "platform-2", platform = {name = "Platform 1"}, find_entity = find_entity}
+storage.pending[1] = {
+  {id = 1000, surface_index = 1, left = 0, right = 1, top = 0, bottom = 1, renders = {}, online_ticks = 0,
+   built = 1, planned = 0, removed = 0, players = {[2] = true}, newest = 0, icon = "inserter", breakdown = ""},
+  {id = 1001, surface_index = 2, left = 0, right = 1, top = 0, bottom = 1, renders = {}, online_ticks = 0,
+   built = 2, planned = 0, removed = 0, players = {[0] = true}, newest = 0, icon = "inserter", breakdown = ""},
+}
+fire("since-you-left-toggle", {player_index = 1})
+frame = you.gui.screen.since_you_left_frame
+assert(#rows_of(frame) == 2)
+assert(row_with(frame, "someone built 2").sub:find("on Platform 1", 1, true))
+local surface_filter = find_el(frame, function(el) return el.tags.since_you_left_filter == "surface" end)
+local player_filter = find_el(frame, function(el) return el.tags.since_you_left_filter == "player" end)
+assert(surface_filter and player_filter, "both filters offered")
+surface_filter.selected_index = 3  -- all, Nauvis, Platform 1
+fire("on_gui_selection_state_changed", {player_index = 1, element = surface_filter})
+frame = you.gui.screen.since_you_left_frame
+rows = rows_of(frame)
+assert(#rows == 1 and rows[1].title:find("someone built 2", 1, true), "surface filter narrows the list")
+surface_filter = find_el(frame, function(el) return el.tags.since_you_left_filter == "surface" end)
+assert(surface_filter.selected_index == 3, "filter remembered")
+player_filter = find_el(frame, function(el) return el.tags.since_you_left_filter == "player" end)
+player_filter.selected_index = 2  -- all, friend, someone
+fire("on_gui_selection_state_changed", {player_index = 1, element = player_filter})
+frame = you.gui.screen.since_you_left_frame
+assert(#rows_of(frame) == 0, "filters combine")
+storage.filters[1] = nil
+fire("since-you-left-toggle", {player_index = 1})
+storage.pending[1] = {}
 
 -- Your own builds never show up for you.
 local areas = mod.cluster_changes({{t = 1, p = 1, s = 1, x = 0, y = 0, n = "a"},

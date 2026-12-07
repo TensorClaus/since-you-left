@@ -1,4 +1,19 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.3.0
+Date: 07. 12. 2026
+  Features:
+    - A button at the top left shows how many areas are new and opens the list; the list no longer pops up on join, a chat line says what changed instead
+    - Hotkey to open and close the list, Ctrl + Shift + L by default; /since now toggles it too
+    - The list window has a title bar: drag it to move it, X to close; it remembers where you put it
+    - Rows say who did what in plain words ("friend built 27, removed 3") with the main entity's icon, how long ago, and how far and which way from your character, or which planet or platform it's on
+    - The breakdown by type moved into the row's tooltip
+    - Grouped spots get < and > buttons and show which spot you're on, e.g. 2/9
+    - Drop-downs filter the list by planet or platform and by player, when there's more than one of either
+    - All text is in a locale file, so the mod can be translated
+  Changes:
+    - Areas you've looked at, or that reached the 2-hour cap, are marked seen instead of disappearing: the row dims and moves to the bottom and its highlights hide; tick the row to show them again
+    - "Clear all" and "Hide list" are replaced by "Mark all seen" and "Clear seen"; seen rows also go when you next join
+---------------------------------------------------------------------------------------------------
 Version: 1.2.2
 Date: 07. 12. 2026
   Changes:

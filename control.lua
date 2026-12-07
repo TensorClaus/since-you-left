@@ -1,5 +1,8 @@
 -- Records who built/removed what; on join, shows each player the areas others changed while they were away.
 -- Game ticks only, never real time: every peer runs this and must stay deterministic.
+-- All player-facing text is in locale/en/locale.cfg under [since-you-left].
+
+local mod_gui = require("mod-gui")
 
 local CELL_SIZE = 4                 -- changes in touching 4x4 cells (diagonals too) form one area: gaps of 4-8 tiles
 local OUTLINE_PADDING = 1
@@ -14,7 +17,11 @@ local VISIT_MARGIN = 4
 local BUILT_COLOR = {r = 0.2, g = 0.9, b = 0.3, a = 0.9}
 local REMOVED_COLOR = {r = 0.95, g = 0.25, b = 0.2, a = 0.9}
 local PLANNED_COLOR = {r = 0.3, g = 0.6, b = 1, a = 0.9}
+local SEEN_COLOR = {r = 0.6, g = 0.6, b = 0.6}
 local GUI_NAME = "since_you_left_frame"
+local BUTTON_NAME = "since_you_left_button"
+local TOGGLE_INPUT = "since-you-left-toggle"  -- hotkey, defined in data.lua
+local MAX_NAMES = 2                 -- player names spelled out in a row before "and N others"
 
 local function init_storage()
   storage.changes = storage.changes or {}
@@ -30,6 +37,8 @@ local function init_storage()
   end
   storage.next_area_id = storage.next_area_id or 1
   storage.group_cursor = storage.group_cursor or {}
+  storage.gui_location = storage.gui_location or {}  -- player index -> where they last left the list window
+  storage.filters = storage.filters or {}            -- player index -> {surface = index?, player = index?}
 end
 
 local function position_key(entity)
@@ -104,7 +113,7 @@ local function cluster_changes(changes, since_tick, viewer_index)
   for _, start in ipairs(cell_list) do
     if not start.done then
       local area = {surface_index = start.s, built = 0, removed = 0, planned = 0, players = {}, names = {}, kinds = {},
-                    weight = 0, items = {},
+                    weight = 0, items = {}, newest = 0,
                     left = math.huge, top = math.huge, right = -math.huge, bottom = -math.huge}
       local stack = {start}
       start.done = true
@@ -118,6 +127,7 @@ local function cluster_changes(changes, since_tick, viewer_index)
           area.players[c.p or 0] = true
           area.kinds[c.n] = (area.kinds[c.n] or 0) + 1
           area.items[#area.items + 1] = c
+          if c.t > area.newest then area.newest = c.t end
           -- Records from before 0.1.1 have no footprint; fall back to the centre point.
           local l, u, r, d = c.l or c.x, c.u or c.y, c.rx or c.x, c.d or c.y
           area.weight = area.weight + math.max(1, math.floor((r - l) * (d - u) + 0.5))
@@ -157,6 +167,7 @@ local function cluster_changes(changes, since_tick, viewer_index)
       end
       if #kinds > BREAKDOWN_KINDS then parts[#parts + 1] = "and " .. (#kinds - BREAKDOWN_KINDS) .. " more" end
       area.breakdown = table.concat(parts, "  ")
+      area.icon = area.top_name or kinds[1].name  -- an area of only removals has no top_name
       area.names, area.kinds = nil, nil
       areas[#areas + 1] = area
     end
@@ -170,20 +181,91 @@ local function cluster_changes(changes, since_tick, viewer_index)
   return areas
 end
 
-local function describe(area)
+-- "alice", "alice and bob", or "alice and 3 others" for a set of player indices (0 = unknown).
+local function player_names(players)
   local names = {}
-  for index in pairs(area.players) do
+  for index in pairs(players) do
     local player = index ~= 0 and game.get_player(index)
-    names[#names + 1] = player and player.name or "someone"
+    names[#names + 1] = player and player.name or false
   end
-  table.sort(names)
-  local counts = {}
-  if area.built > 0 then counts[#counts + 1] = "+" .. area.built end
-  if area.planned > 0 then counts[#counts + 1] = area.planned .. " planned" end
-  if area.removed > 0 then counts[#counts + 1] = "-" .. area.removed end
-  local text = table.concat(names, ", ") .. ": " .. table.concat(counts, " / ")
-  if area.top_name then text = "[entity=" .. area.top_name .. "] " .. text end
-  return text
+  table.sort(names, function(a, b)
+    if a == false or b == false then return b == false and a ~= false end
+    return a < b
+  end)
+  local function name(i) return names[i] or {"since-you-left.someone"} end
+  if #names == 1 then return name(1) end
+  if #names <= MAX_NAMES then return {"since-you-left.names-2", name(1), name(2)} end
+  return {"since-you-left.names-more", name(1), #names - 1}
+end
+
+-- "built 12, planned 3, removed 4"
+local function actions(area)
+  local parts = {""}
+  local function add(key, n)
+    if n == 0 then return end
+    if #parts > 1 then parts[#parts + 1] = ", " end
+    parts[#parts + 1] = {"since-you-left." .. key, n}
+  end
+  add("built", area.built)
+  add("planned", area.planned)
+  add("removed", area.removed)
+  return parts
+end
+
+-- "alice and bob built 12, removed 4"
+local function describe(area)
+  return {"since-you-left.row-title", player_names(area.players), actions(area)}
+end
+
+-- Rich-text icon plus description, for labels drawn in the world and on the map.
+local function map_label(area)
+  return {"", area.icon and ("[entity=" .. area.icon .. "] ") or "", describe(area)}
+end
+
+local function time_ago(ticks)
+  local minutes = math.floor(ticks / 3600)
+  if minutes < 1 then return {"since-you-left.time-just-now"} end
+  if minutes < 60 then return {"since-you-left.time-minutes", minutes} end
+  local hours = math.floor(minutes / 60)
+  if hours < 24 then return {"since-you-left.time-hours", hours} end
+  return {"since-you-left.time-days", math.floor(hours / 24)}
+end
+
+local function surface_label(surface_index)
+  local surface = game.surfaces[surface_index]
+  if not surface then return "?" end
+  if surface.platform then return surface.platform.name end
+  if surface.planet then return {"space-location-name." .. surface.planet.name} end
+  return surface.name
+end
+
+-- Eight-point compass; y grows southwards in Factorio. 0.4142 = tan(22.5 degrees).
+local function compass(dx, dy)
+  local ns, ew = dy < 0 and "n" or "s", dx > 0 and "e" or "w"
+  local ax, ay = math.abs(dx), math.abs(dy)
+  if ax < ay * 0.4142 then return ns end
+  if ay < ax * 0.4142 then return ew end
+  return ns .. ew
+end
+
+-- "340 m NE" from the player's character (not the camera), or "on Vulcanus" for another surface.
+local function where(player, area)
+  local pos = player.physical_position or player.position
+  local surface_index = player.physical_surface_index or player.surface_index
+  if surface_index ~= area.surface_index then return {"since-you-left.on-surface", surface_label(area.surface_index)} end
+  local dx = (area.left + area.right) / 2 - pos.x
+  local dy = (area.top + area.bottom) / 2 - pos.y
+  local distance = math.floor(math.sqrt(dx * dx + dy * dy) + 0.5)
+  if distance < 16 then return {"since-you-left.distance-here"} end
+  local direction = {"since-you-left.dir-" .. compass(dx, dy)}
+  if distance < 1000 then return {"since-you-left.distance-m", distance, direction} end
+  return {"since-you-left.distance-km", math.floor(distance / 100) / 10, direction}
+end
+
+local function entity_sprite(name)
+  local path = name and ("entity/" .. name)
+  if path and helpers.is_valid_sprite_path(path) then return path end
+  return nil
 end
 
 -- Returns how many per-entity outlines it drew, so the caller can keep to MAX_OUTLINES.
@@ -204,7 +286,7 @@ local function draw_area(area, player_index, outline_budget)
     end
     drawn = #area.items
   end
-  local label = describe(area)
+  local label = map_label(area)
   local label_at = {(area.left + area.right) / 2, area.top - 1.2}
   renders[#renders + 1] = rendering.draw_text{
     text = label, use_rich_text = true, color = color, scale = 1.5, target = label_at, alignment = "center",
@@ -236,6 +318,12 @@ local function set_visible(area, visible)
   end
 end
 
+-- Seen areas stay in the list, dimmed, with their highlights hidden; the eye checkbox shows them again.
+local function mark_seen(area)
+  area.seen = true
+  set_visible(area, false)
+end
+
 local function dismiss(player_index, area_id)
   local pending = storage.pending[player_index]
   if not pending then return end
@@ -250,6 +338,14 @@ local function dismiss(player_index, area_id)
   end
 end
 
+local function unseen_count(pending)
+  local n = 0
+  for _, area in ipairs(pending or {}) do
+    if not area.seen then n = n + 1 end
+  end
+  return n
+end
+
 local function group_members(pending, group)
   local members = {}
   for _, area in ipairs(pending) do
@@ -259,12 +355,14 @@ local function group_members(pending, group)
 end
 
 -- One area summing a group's counts and players, for the list row label.
-local function group_total(pending, group)
-  local total = {built = 0, planned = 0, removed = 0, players = {}}
-  for _, area in ipairs(group_members(pending, group)) do
+local function group_total(members)
+  local total = {built = 0, planned = 0, removed = 0, players = {}, newest = 0, seen = true}
+  for _, area in ipairs(members) do
     total.built, total.planned, total.removed = total.built + area.built, total.planned + area.planned,
                                                 total.removed + area.removed
-    total.top_name = area.top_name
+    total.icon = area.icon
+    if area.newest > total.newest then total.newest = area.newest end
+    total.seen = total.seen and area.seen or false
     for index in pairs(area.players) do total.players[index] = true end
   end
   return total
@@ -275,74 +373,266 @@ local function jump_to(player, area)
                         position = {(area.left + area.right) / 2, (area.top + area.bottom) / 2}}
 end
 
-local function close_gui(player)
-  local frame = player.gui.screen[GUI_NAME]
-  if frame then frame.destroy() end
+---------------------------------------------------------------------------------------------------
+-- The button at the top left: shows how many areas are new, opens the list.
+
+local function update_button(player)
+  local flow = mod_gui.get_button_flow(player)
+  local button = flow[BUTTON_NAME]
+  local pending = storage.pending[player.index] or {}
+  if #pending == 0 then
+    if button then button.destroy() end
+    return
+  end
+  if not button then
+    button = flow.add{type = "sprite-button", name = BUTTON_NAME, sprite = "item/radar",
+                      style = mod_gui.button_style, tags = {since_you_left_open = true}}
+  end
+  local unseen = unseen_count(pending)
+  button.number = unseen > 0 and unseen or nil
+  button.tooltip = {"since-you-left.button-tooltip", unseen, #pending - unseen}
 end
 
-local function clear_all(player)
-  local pending = storage.pending[player.index] or {}
-  for i = #pending, 1, -1 do dismiss(player.index, pending[i].id) end
-  storage.group_cursor[player.index] = nil
-  close_gui(player)
+---------------------------------------------------------------------------------------------------
+-- The list window.
+
+local function close_gui(player)
+  local frame = player.gui.screen[GUI_NAME]
+  if frame then
+    storage.gui_location[player.index] = frame.location
+    frame.destroy()
+  end
+end
+
+local function passes_filter(area, filter)
+  if filter.surface and area.surface_index ~= filter.surface then return false end
+  if filter.player and not area.players[filter.player] then return false end
+  return true
+end
+
+-- A drop-down whose tags carry the value behind each item; -1 stands for "all".
+local function add_filter(parent, kind, all_caption, options, selected)
+  local items, values = {all_caption}, {-1}
+  local selected_index = 1
+  for _, option in ipairs(options) do
+    items[#items + 1] = {"since-you-left.filter-count", option.caption, option.count}
+    values[#values + 1] = option.value
+    if option.value == selected then selected_index = #values end
+  end
+  parent.add{type = "drop-down", items = items, selected_index = selected_index,
+             tags = {since_you_left_filter = kind, values = values}}
+end
+
+-- Only offered when there is more than one surface or player to choose from.
+local function add_filters(frame, pending, filter)
+  local surfaces, players, surface_options, player_options = {}, {}, {}, {}
+  for _, area in ipairs(pending) do
+    if not surfaces[area.surface_index] then
+      surfaces[area.surface_index] = {value = area.surface_index, caption = surface_label(area.surface_index), count = 0}
+      surface_options[#surface_options + 1] = surfaces[area.surface_index]
+    end
+    surfaces[area.surface_index].count = surfaces[area.surface_index].count + 1
+    for index in pairs(area.players) do
+      if not players[index] then
+        local player = index ~= 0 and game.get_player(index)
+        players[index] = {value = index, caption = player and player.name or {"since-you-left.someone"}, count = 0,
+                          sort = player and player.name or "~"}
+        player_options[#player_options + 1] = players[index]
+      end
+      players[index].count = players[index].count + 1
+    end
+  end
+  table.sort(surface_options, function(a, b) return a.value < b.value end)
+  table.sort(player_options, function(a, b) return a.sort < b.sort end)
+  if #surface_options < 2 and #player_options < 2 then return end
+  local row = frame.add{type = "flow", direction = "horizontal"}
+  if #surface_options >= 2 then
+    add_filter(row, "surface", {"since-you-left.all-surfaces"}, surface_options, filter.surface)
+  end
+  if #player_options >= 2 then
+    add_filter(row, "player", {"since-you-left.all-players"}, player_options, filter.player)
+  end
+end
+
+-- One row: eye checkbox, entity icon, two lines of text, and for groups previous/next buttons.
+-- Clicking the icon or the text jumps there.
+local function add_row(list, row)
+  local flow = list.add{type = "flow", direction = "horizontal"}
+  flow.style.vertical_align = "center"
+  flow.style.horizontal_spacing = 8
+  local toggle_tags = {since_you_left_toggle = true}
+  for k, v in pairs(row.target) do toggle_tags[k] = v end
+  flow.add{type = "checkbox", state = row.visible, tags = toggle_tags, tooltip = {"since-you-left.eye-tooltip"}}
+  flow.add{type = "sprite-button", style = "slot_button", sprite = row.icon, tags = row.jump, tooltip = row.tooltip}
+  local text = flow.add{type = "flow", direction = "vertical"}
+  text.style.vertical_spacing = 0
+  text.style.horizontally_stretchable = true
+  local title = text.add{type = "label", caption = row.title, tags = row.jump, tooltip = row.tooltip}
+  local sub = text.add{type = "label", caption = row.sub, tags = row.jump, tooltip = row.tooltip}
+  sub.style.font_color = SEEN_COLOR
+  if row.seen then title.style.font_color = SEEN_COLOR end
+  if row.group then
+    flow.add{type = "button", style = "tool_button", caption = "<", tooltip = {"since-you-left.previous-spot"},
+             tags = {since_you_left_group = row.group, since_you_left_step = -1}}
+    flow.add{type = "label", caption = row.position}
+    flow.add{type = "button", style = "tool_button", caption = ">", tooltip = {"since-you-left.next-spot"},
+             tags = {since_you_left_group = row.group, since_you_left_step = 1}}
+  end
+end
+
+-- "2 h ago  ·  340 m NE", or "seen" in place of the distance. Groups pass their place count instead.
+local function sub_line(player, area, places)
+  local parts = {"", time_ago(game.tick - area.newest), "  ·  "}
+  if area.seen then
+    parts[#parts + 1] = {"since-you-left.seen"}
+  elseif places then
+    parts[#parts + 1] = {"since-you-left.places", places}
+  else
+    parts[#parts + 1] = where(player, area)
+  end
+  return parts
+end
+
+-- Where the spot cursor of a group stands, as "2/9", or "–/9" before the first click.
+local function group_position(player, group, members)
+  local cursor = storage.group_cursor[player.index]
+  local id = cursor and cursor[group]
+  for i, member in ipairs(members) do
+    if member.id == id then return i .. "/" .. #members end
+  end
+  return "–/" .. #members
 end
 
 local function open_gui(player)
   local old = player.gui.screen[GUI_NAME]
-  local location = old and old.location
+  local location = old and old.location or storage.gui_location[player.index]
   close_gui(player)
   local pending = storage.pending[player.index] or {}
   if #pending == 0 then
-    player.print("Since you left: nothing new.")
+    player.print({"since-you-left.nothing-new"})
     return
   end
-  local frame = player.gui.screen.add{type = "frame", name = GUI_NAME, direction = "vertical",
-                                      caption = "Since you left: " .. #pending .. " area(s)"}
+  local frame = player.gui.screen.add{type = "frame", name = GUI_NAME, direction = "vertical"}
   if location then frame.location = location else frame.auto_center = true end
+
+  -- Title bar: drag it to move the window, X to close.
+  local bar = frame.add{type = "flow", direction = "horizontal"}
+  bar.drag_target = frame
+  bar.add{type = "label", style = "frame_title", ignored_by_interaction = true,
+          caption = {"since-you-left.window-title", unseen_count(pending)}}
+  local handle = bar.add{type = "empty-widget", style = "draggable_space_header", ignored_by_interaction = true}
+  handle.style.horizontally_stretchable = true
+  handle.style.height = 24
+  handle.style.right_margin = 4
+  bar.add{type = "sprite-button", style = "frame_action_button", sprite = "utility/close",
+          tooltip = {"since-you-left.close-tooltip"}, tags = {since_you_left_close = true}}
+
+  local filter = storage.filters[player.index] or {}
+  add_filters(frame, pending, filter)
+
   local list = frame.add{type = "scroll-pane", direction = "vertical"}
-  list.style.maximal_height = 400
-  local groups = {}
+  list.style.maximal_height = 500
+  list.style.minimal_width = 360
+
+  -- Rows not yet seen first, then seen ones; a group sits where its first member would.
+  local visible = {}
   for _, area in ipairs(pending) do
-    if area.group then groups[area.group] = (groups[area.group] or 0) + 1 end
+    if passes_filter(area, filter) then visible[#visible + 1] = area end
   end
-  local shown = {}
-  local function add_row(caption, breakdown, visible, target_tags, button_tags, tooltip)
-    local row = list.add{type = "flow", direction = "horizontal"}
-    row.style.vertical_align = "center"
-    local toggle_tags = {since_you_left_toggle = true}
-    for k, v in pairs(target_tags) do toggle_tags[k] = v end
-    row.add{type = "checkbox", state = visible, tags = toggle_tags, tooltip = "Show or hide these highlights."}
-    local button = row.add{type = "button", caption = caption, tags = button_tags, tooltip = tooltip}
-    button.style.horizontally_stretchable = true
-    if breakdown ~= "" then
-      local detail = list.add{type = "label", caption = breakdown}
-      detail.style.left_margin = 28
-    end
+  local group_counts = {}
+  for _, area in ipairs(visible) do
+    if area.group then group_counts[area.group] = (group_counts[area.group] or 0) + 1 end
   end
-  for _, area in ipairs(pending) do
-    local spots = area.group and groups[area.group] or 1
+  local rows, shown = {}, {}
+  for _, area in ipairs(visible) do
+    local spots = area.group and group_counts[area.group] or 1
     if spots > 1 then
       if not shown[area.group] then
         shown[area.group] = true
-        local members = group_members(pending, area.group)
-        local visible = false
-        for _, member in ipairs(members) do visible = visible or not member.hidden end
-        local caption = describe(group_total(pending, area.group)) .. "  ·  " .. spots .. " spots"
-        add_row(caption, "", visible, {since_you_left_group = area.group},
-                {since_you_left_group = area.group, since_you_left_caption = caption},
-                "Click again to jump to the next spot. Each spot clears once you've looked at it and moved on.")
+        local members = group_members(visible, area.group)
+        local total = group_total(members)
+        local any_visible = false
+        for _, member in ipairs(members) do any_visible = any_visible or not member.hidden end
+        rows[#rows + 1] = {
+          seen = total.seen, visible = any_visible, icon = entity_sprite(total.icon), group = area.group,
+          title = describe(total), position = group_position(player, area.group, members),
+          sub = sub_line(player, total, spots),
+          tooltip = {"since-you-left.group-tooltip", members[1].breakdown},
+          target = {since_you_left_group = area.group},
+          jump = {since_you_left_group = area.group, since_you_left_step = 1},
+        }
       end
     else
-      add_row(describe(area), area.group and "" or area.breakdown, not area.hidden, {since_you_left_area = area.id},
-              {since_you_left_area = area.id}, "Click to view. Clears once you've looked at it and moved on.")
+      rows[#rows + 1] = {
+        seen = area.seen, visible = not area.hidden, icon = entity_sprite(area.icon),
+        title = describe(area), sub = sub_line(player, area),
+        tooltip = {"since-you-left.row-tooltip", area.breakdown},
+        target = {since_you_left_area = area.id}, jump = {since_you_left_area = area.id},
+      }
     end
   end
+  for _, seen in ipairs({false, true}) do
+    for _, row in ipairs(rows) do
+      if (row.seen or false) == seen then add_row(list, row) end
+    end
+  end
+  if #rows == 0 then list.add{type = "label", caption = {"since-you-left.filter-empty"}} end
+
   local buttons = frame.add{type = "flow", direction = "horizontal"}
-  buttons.add{type = "button", caption = "Clear all", tags = {since_you_left_clear = true},
-              tooltip = "Remove every highlight and empty this list."}
-  buttons.add{type = "button", caption = "Hide list", tags = {since_you_left_close = true},
-              tooltip = "Close this list but keep the highlights. /since opens it again."}
+  buttons.add{type = "button", caption = {"since-you-left.mark-all-seen"}, tags = {since_you_left_mark_seen = true},
+              tooltip = {"since-you-left.mark-all-seen-tooltip"}}
+  buttons.add{type = "button", caption = {"since-you-left.clear-seen"}, tags = {since_you_left_clear_seen = true},
+              tooltip = {"since-you-left.clear-seen-tooltip"}}
 end
+
+local function toggle_gui(player)
+  if player.gui.screen[GUI_NAME] then close_gui(player) else open_gui(player) end
+end
+
+-- After areas change, rebuild the open list in place, or close it once empty; keep the button in step.
+local function refresh_gui(player)
+  update_button(player)
+  if not player.gui.screen[GUI_NAME] then return end
+  if #(storage.pending[player.index] or {}) > 0 then open_gui(player) else close_gui(player) end
+end
+
+local function mark_all_seen(player)
+  for _, area in ipairs(storage.pending[player.index] or {}) do mark_seen(area) end
+  refresh_gui(player)
+end
+
+local function clear_seen(player)
+  local pending = storage.pending[player.index] or {}
+  for i = #pending, 1, -1 do
+    if pending[i].seen then dismiss(player.index, pending[i].id) end
+  end
+  if #pending == 0 then storage.group_cursor[player.index] = nil end
+  refresh_gui(player)
+end
+
+-- Steps through a group's spots. The cursor remembers an area id, so it survives the list changing.
+-- Members are in ascending id order.
+local function step_group(player, group, step)
+  local members = group_members(storage.pending[player.index] or {}, group)
+  if #members == 0 then return end
+  storage.group_cursor[player.index] = storage.group_cursor[player.index] or {}
+  local cursor = storage.group_cursor[player.index]
+  local current
+  for i, member in ipairs(members) do
+    if member.id == cursor[group] then current = i end
+  end
+  local target
+  if current then
+    target = (current - 1 + step) % #members + 1
+  else
+    target = step > 0 and 1 or #members
+  end
+  cursor[group] = members[target].id
+  jump_to(player, members[target])
+  refresh_gui(player)
+end
+
+---------------------------------------------------------------------------------------------------
 
 -- Ghosts still standing are "planned"; built or cancelled ones were removed from ghost_owner already.
 local function unbuilt_ghosts()
@@ -368,12 +658,6 @@ local function prune_decon_marks()
   end
 end
 
--- After areas clear, the open list would show stale rows; rebuild it in place, or close it once empty.
-local function refresh_gui(player)
-  if not player.gui.screen[GUI_NAME] then return end
-  if #(storage.pending[player.index] or {}) > 0 then open_gui(player) else close_gui(player) end
-end
-
 -- A deleted surface (a destroyed space platform, say) would crash drawing and jumping, so forget everything on it.
 local function forget_missing_surfaces()
   local function gone(surface_index) return not game.surfaces[surface_index] end
@@ -395,31 +679,43 @@ local function forget_missing_surfaces()
     local player = game.get_player(index)
     if player and #pending ~= before then refresh_gui(player) end
   end
+  for _, filter in pairs(storage.filters) do
+    if filter.surface and gone(filter.surface) then filter.surface = nil end
+  end
 end
 
+-- The list no longer opens on join: a chat line and the button's number say there is something new.
 local function on_player_joined(event)
   local index = event.player_index
+  local player = game.get_player(index)
   local since = storage.last_seen[index]
   if since then
     local pending = storage.pending[index] or {}
     storage.pending[index] = pending
+    -- Rows seen last time have done their job.
+    for i = #pending, 1, -1 do
+      if pending[i].seen then dismiss(index, pending[i].id) end
+    end
     local candidates = unbuilt_ghosts()
     for _, change in ipairs(storage.changes) do candidates[#candidates + 1] = change end
     -- A planned area keeps its blue label until visited, even if robots finish it meanwhile (see README).
     local outline_budget = MAX_OUTLINES
+    local new_areas, who = 0, {}
     for _, area in ipairs(cluster_changes(candidates, since, index)) do
       area.id = storage.next_area_id
       storage.next_area_id = storage.next_area_id + 1
       area.online_ticks = 0
       outline_budget = outline_budget - draw_area(area, index, outline_budget)
       pending[#pending + 1] = area
+      new_areas = new_areas + 1
+      for p in pairs(area.players) do who[p] = true end
     end
+    if new_areas > 0 then player.print({"since-you-left.join-message", player_names(who), new_areas}) end
   end
   storage.last_seen[index] = game.tick
   prune_records()
   prune_decon_marks()
-  local player = game.get_player(index)
-  if storage.pending[index] and #storage.pending[index] > 0 then open_gui(player) end
+  refresh_gui(player)
 end
 
 local function on_player_left(event)
@@ -427,26 +723,28 @@ local function on_player_left(event)
   prune_records()
 end
 
--- An area clears when the player has looked at it and then looked away, or after the online-time cap.
+-- An area counts as seen when the player has looked at it and then looked away, or after the online-time cap.
 -- player.position follows the camera in remote view and on the map, so looking counts, not only walking there.
 local function check_visits()
   for index, pending in pairs(storage.pending) do
     local player = game.get_player(index)
     if player and player.connected and #pending > 0 then
       local pos, surface_index = player.position, player.surface_index
-      local before = #pending
-      for i = #pending, 1, -1 do
-        local area = pending[i]
-        area.online_ticks = area.online_ticks + CHECK_INTERVAL
-        local inside = surface_index == area.surface_index
-          and pos.x >= area.left - VISIT_MARGIN and pos.x <= area.right + VISIT_MARGIN
-          and pos.y >= area.top - VISIT_MARGIN and pos.y <= area.bottom + VISIT_MARGIN
-        if inside then area.visited = true end
-        if (area.visited and not inside) or area.online_ticks >= DISMISS_AFTER_TICKS then
-          dismiss(index, area.id)
+      local changed = false
+      for _, area in ipairs(pending) do
+        if not area.seen then
+          area.online_ticks = area.online_ticks + CHECK_INTERVAL
+          local inside = surface_index == area.surface_index
+            and pos.x >= area.left - VISIT_MARGIN and pos.x <= area.right + VISIT_MARGIN
+            and pos.y >= area.top - VISIT_MARGIN and pos.y <= area.bottom + VISIT_MARGIN
+          if inside then area.visited = true end
+          if (area.visited and not inside) or area.online_ticks >= DISMISS_AFTER_TICKS then
+            mark_seen(area)
+            changed = true
+          end
         end
       end
-      if #pending ~= before then refresh_gui(player) end
+      if changed then refresh_gui(player) end
     end
   end
 end
@@ -459,6 +757,16 @@ end)
 script.on_configuration_changed(function()
   init_storage()
   forget_missing_surfaces()  -- saves from before 1.2.1 may hold records for surfaces deleted since
+  -- From 1.3.0 the list window has a new layout and a button replaces the pop-up: rebuild both for everyone.
+  for _, player in pairs(game.players) do
+    for _, area in ipairs(storage.pending[player.index] or {}) do
+      area.newest = area.newest or 0
+      area.icon = area.icon or area.top_name
+    end
+    local frame = player.gui.screen[GUI_NAME]
+    if frame then frame.destroy() end
+    update_button(player)
+  end
 end)
 script.on_event(defines.events.on_surface_deleted, forget_missing_surfaces)
 
@@ -532,6 +840,8 @@ script.on_event(defines.events.on_player_removed, function(event)
   storage.last_seen[event.player_index] = nil
   storage.pending[event.player_index] = nil
   storage.group_cursor[event.player_index] = nil
+  storage.gui_location[event.player_index] = nil
+  storage.filters[event.player_index] = nil
 end)
 
 script.on_event(defines.events.on_gui_click, function(event)
@@ -540,10 +850,14 @@ script.on_event(defines.events.on_gui_click, function(event)
   local player = game.get_player(event.player_index)
   if tags.since_you_left_toggle then
     return  -- checkboxes are handled in on_gui_checked_state_changed
+  elseif tags.since_you_left_open then
+    toggle_gui(player)
   elseif tags.since_you_left_close then
     close_gui(player)
-  elseif tags.since_you_left_clear then
-    clear_all(player)
+  elseif tags.since_you_left_mark_seen then
+    mark_all_seen(player)
+  elseif tags.since_you_left_clear_seen then
+    clear_seen(player)
   elseif tags.since_you_left_area then
     for _, area in ipairs(storage.pending[player.index] or {}) do
       if area.id == tags.since_you_left_area then
@@ -552,20 +866,7 @@ script.on_event(defines.events.on_gui_click, function(event)
       end
     end
   elseif tags.since_you_left_group then
-    local members = group_members(storage.pending[player.index] or {}, tags.since_you_left_group)
-    if #members == 0 then return end
-    storage.group_cursor[player.index] = storage.group_cursor[player.index] or {}
-    local cursor = storage.group_cursor[player.index]
-    -- Remember the spot by area id, not list position: spots drop out of the list as they clear.
-    -- Members are in ascending id order, so the next spot is the first with a higher id, else wrap.
-    local last_id = cursor[tags.since_you_left_group] or 0
-    local next_spot = 1
-    for i, member in ipairs(members) do
-      if member.id > last_id then next_spot = i break end
-    end
-    cursor[tags.since_you_left_group] = members[next_spot].id
-    jump_to(player, members[next_spot])
-    event.element.caption = tags.since_you_left_caption .. "  (" .. next_spot .. "/" .. #members .. ")"
+    step_group(player, tags.since_you_left_group, tags.since_you_left_step or 1)
   end
 end)
 
@@ -580,15 +881,29 @@ script.on_event(defines.events.on_gui_checked_state_changed, function(event)
   end
 end)
 
+script.on_event(defines.events.on_gui_selection_state_changed, function(event)
+  local element = event.element
+  local tags = element.valid and element.tags
+  if not (tags and tags.since_you_left_filter) then return end
+  local value = tags.values[element.selected_index]
+  storage.filters[event.player_index] = storage.filters[event.player_index] or {}
+  storage.filters[event.player_index][tags.since_you_left_filter] = value ~= -1 and value or nil
+  open_gui(game.get_player(event.player_index))
+end)
+
+script.on_event(TOGGLE_INPUT, function(event)
+  toggle_gui(game.get_player(event.player_index))
+end)
+
 script.on_nth_tick(CHECK_INTERVAL, check_visits)
 
 -- player_index is nil when run from the server console or RCON.
-commands.add_command("since", "Reopen the 'Since you left' list.", function(command)
+commands.add_command("since", {"since-you-left.command-since"}, function(command)
   if not command.player_index then return end
-  open_gui(game.get_player(command.player_index))
+  toggle_gui(game.get_player(command.player_index))
 end)
 
-commands.add_command("since-debug", "Show what Since You Left has recorded.", function(command)
+commands.add_command("since-debug", {"since-you-left.command-debug"}, function(command)
   if not command.player_index then return end
   local player = game.get_player(command.player_index)
   local ghosts = 0
