@@ -1,4 +1,17 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.1
+Date: 07. 12. 2026
+  Bugfixes:
+    - Fixed a crash on join after a surface with recorded changes was deleted, e.g. a destroyed space platform
+    - Fixed a crash when /since or /since-debug was run from the server console or RCON
+    - Clicking through a group of spots no longer skips one after a spot clears
+    - Jumping to an area from the list or panning the map no longer counts as visiting it; your character has to walk there
+    - The open list now updates when areas clear
+    - Robot deconstruction is no longer credited to the wrong player when a marked entity was destroyed and something else built in its place
+  Changes:
+    - Ghosts built instantly by other mods (script_raised_revive) are credited to whoever placed the ghost
+    - Players who have been gone for more than 7 days of game time no longer keep old records in the save
+---------------------------------------------------------------------------------------------------
 Version: 1.2.0
 Date: 07. 12. 2026
   Features:
@@ -8,7 +21,7 @@ Date: 07. 12. 2026
     - Each row lists what changed by type, e.g. belts x18, assemblers x4, inserters x4
   Changes:
     - Every change shows up, including single belts; the noise limit is gone
-    - Changes only merge into one area when they are within about 4 tiles of each other, so separate jobs get separate rows
+    - Changes only merge into one area when they are a few tiles apart (4 to 8), so separate jobs get separate rows
     - Areas are ordered by how much ground they cover
 ---------------------------------------------------------------------------------------------------
 Version: 1.1.0

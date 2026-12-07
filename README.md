@@ -11,7 +11,7 @@ Get it on the [Factorio mod portal](https://mods.factorio.com/mod/tensorclaus_si
 - **A list on join.** Every area other players changed since your last visit, biggest first. Each row shows who did it and how much (`friend: +27 / 20 planned / -3`), with a breakdown by type underneath.
 - **Click to look.** Clicking a row moves the camera there in remote view. Your character stays put. The same building placed in many spots (artillery across the map, say) shares one row: each click jumps to the next spot.
 - **Outlines in the world.** Every changed entity gets its own outline: green built, blue planned (blueprint ghosts not built yet), red removed. On the map (M) each area gets a dashed box and label. Only you see them.
-- **You control the highlights.** Tick or untick a row to show or hide it. **Clear all** removes everything; **Hide list** closes the list and keeps the highlights. An area also clears once you've visited it, or after 2 hours of your online time.
+- **You control the highlights.** Tick or untick a row to show or hide it. **Clear all** removes everything; **Hide list** closes the list and keeps the highlights. An area also clears once your character has walked through it, or after 2 hours of your online time. Looking at it from the list or the map doesn't clear it.
 - **Right names on robot work.** Robot builds are credited to whoever placed the ghost, robot deconstruction to whoever marked it.
 
 ![Each changed entity outlined: new assemblers, belts and inserters in green, removed belts in red](docs/outlines.jpg)
@@ -32,20 +32,25 @@ Commands: `/since` reopens the list, `/since-debug` shows what the mod has recor
 ## How it works
 
 - Listens to build, mine, deconstruct and ghost events and stores a small record per change (who, what, where, when, in game ticks) in the save.
-- On join, groups the records made since your last visit into areas of changes within about 4 tiles of each other, and draws them with `LuaRendering` for your player only.
+- On join, groups the records made since your last visit into areas of changes a few tiles apart (4 to 8, depending on where they fall on a 4-tile grid), and draws them with `LuaRendering` for your player only.
 - Runs only when something is built or removed, plus a check once a second while you have areas showing. Records are deleted once every player has seen them.
 
 No gameplay changes: no entities, recipes or settings. Safe to add to an existing save.
 
 ## Known limits
 
-- An area keeps the label it had when you joined: if robots finish a blue planned area while you're online, it stays blue until you visit it.
-- Tiles (landfill, concrete) aren't tracked.
+- An area keeps the label it had when you joined: if robots finish a blue planned area while you're online, it stays blue until you walk through it.
+- Tiles (landfill, concrete, platform foundation) aren't tracked.
+- Things destroyed by biters or damage aren't listed, on purpose: only what players build or remove. Entities a mod destroys by script aren't listed either.
+- A long belt or rail line links every change it touches, so a big connected build can come out as one row. The breakdown under it still lists every type.
+- Text is English only.
 - In single player there's nobody else to track, so it does nothing.
 
 ## Building a release zip
 
-The portal zip must contain a single folder named `tensorclaus_since_you_left_<version>` with `info.json`, `control.lua`, `changelog.txt` and `thumbnail.png`. Leave out `.git/`, `.gitignore`, `README.md` and `docs/`.
+The portal zip must contain a single folder named `tensorclaus_since_you_left_<version>` with `info.json`, `control.lua`, `changelog.txt` and `thumbnail.png`. Leave out `.git/`, `.gitignore`, `README.md`, `LICENSE`, `docs/` and `tests/`.
+
+Run the tests from the repo root with `lua tests/since_you_left_test.lua` (Lua 5.1+ or LuaJIT; Factorio is stubbed).
 
 ## License
 
